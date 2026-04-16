@@ -1,143 +1,252 @@
 import subprocess
-import difflib
+import re
 
-def open_via_link(query):
-    for app, link in APP_LINKS.items():
-        if app in query:
-            print("🌐 Opening:", app)
+subprocess.run(["termux-tts-speak", ""])
 
-            subprocess.run([
-                "am", "start",
-                "-a", "android.intent.action.VIEW",
-                "-d", link
-            ])
+def normalize(text):
+    text = text.lower().strip()
+    text = text.replace("shut down", "shutdown")
+    return text
 
-            return True
+VALID_ACTIONS = ["open", "launch", "search", "call", "sleep", "shutdown"]
 
-    return False
+def is_valid_command(text):
+    if not text:
+        return None
 
-APP_LINKS = {
-    # GOOGLE APPS
-    "youtube": "https://www.youtube.com",
-    "yt music": "https://music.youtube.com",
-    "youtube music": "https://music.youtube.com",
-    "gmail": "googlegmail://",
-    "google": "https://www.google.com",
-    "maps": "geo:0,0?q=",
-    "gpay": "tez://upi/",
-    "meet": "https://meet.google.com",
-    "docs": "https://docs.google.com",
-    "drive": "https://drive.google.com",
-    "photos": "https://photos.google.com",
-    "calendar": "content://com.android.calendar/time/",
+    words = text.lower().split()
 
-    # SOCIAL
-    "instagram": "https://www.instagram.com",
-    "whatsapp": "whatsapp://",
-    "telegram": "tg://",
-    "discord": "discord://",
+    # must start with "shadow"
+    if len(words) < 2 or words[0] != "shadow":
+        return None
 
-    # BROWSER
-    "chrome": "https://www.google.com",
+    # second word must be action
+    action = words[1]
+    if action not in VALID_ACTIONS:
+        return None
 
-    # PRODUCTIVITY
-    "notion": "notion://",
-    "obsidian": "obsidian://",
+    # return cleaned command (remove "shadow")
+    return " ".join(words[1:])
 
-    # LEARNING
-    "udemy": "udemy://",
-
-    # SYSTEM
-    "camera": "android.media.action.IMAGE_CAPTURE",
-    "phone": "tel:",
-    "messages": "sms:",
-    "settings": "android.settings.SETTINGS",
-}
-
-# -------------------------
-# OPEN APP
-# ------------------------
-def open_app(query):
-    print("🔍 Raw:", query)
-
-    query = query.lower().replace("open", "").strip()
-    print("🧠 Cleaned:", query)
-
-    for app, link in APP_LINKS.items():
-        if app in query:
-            print("🚀 Opening:", app)
-
-            subprocess.run([
-                "am", "start",
-                "-a", "android.intent.action.VIEW",
-                "-d", link
-            ])
-
-            speak("All set")
-            return True
-
-    print("❌ App not found")
-    speak("Cannot perform that right now")
-    return False
-
-
-# -------------------------
-# SPEAK
-# -------------------------
 def speak(text):
-    subprocess.run(["termux-tts-speak", text])
+    subprocess.Popen(["termux-tts-speak", text])
 
+def listen():
+    print("⊂((・▽・))⊃ Listening...")
 
-# -------------------------
-# CORE LOGIC
-# -------------------------
-def process(cmd, app):
-    cmd = cmd.lower()
+    try:
+        result = subprocess.run(
+            ["termux-speech-to-text"],
+            capture_output=True,
+            text=True
+        )
+        text = normalize(result.stdout)
 
-    if "open" in cmd:
-        speak("Got it")
-        open_app(cmd)
+        # FAST FILTER (before anything else)
+        if not text or "shadow" not in text:
+            return None
 
-    elif "search" in cmd:
-        speak("Got it")
+        if not text or "error no match" in text:
+            return ""
 
-        query = cmd.replace("search", "").strip()
+        if len(text.split()) == 1 and text in ["open"]:
+            return ""
 
-        subprocess.run([
-            "am", "start",
-            "-a", "android.intent.action.VIEW",
-            "-d", f"https://www.google.com/search?q={query}"
-        ])
+        if "stop" in text or "shutdown" in text:
+            return "stop"
 
-        speak("Done")
+        print("Heard:", text)
+        cmd = is_valid_command(text)
+        if not cmd:
+            return None
 
-    elif "who are you" in cmd:
-        speak("Shadow")
+        print("Command:", cmd)
+        return cmd
 
-    else:
-        speak("Cannot perform that")
+    except Exception as e:
+        print("Speech error:", e)
+        return ""
 
+def run_cmd(cmd):
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        out = ((result.stdout or "") + "\n" + (result.stderr or "")).lower()
 
+        if "unable to resolve intent" in out:
+            return False
+        if "activity not started" in out:
+            return False
 
-# -------------------------
-# MAIN
-# -------------------------
-def sleep_cycle():
-    speak("should sleep now? <(￣︶￣)>")
-    ans = listen().strip().lower()
-
-    if ans in ["yes", "yup", "yeah", "y"]:
-        speak("^________^ bye byee")
+        print(out.strip())
         return True
+
+    except Exception as e:
+        print("Command failed:", e)
+        return False
+
+def launch_attempts(attempts):
+    for cmd in attempts:
+        if run_cmd(cmd):
+            return True
     return False
 
+def open_app(cmd):
+    clean = normalize(cmd)
+    clean = clean.replace("open ", "", 1).strip()
+    clean = clean.replace("launch ", "", 1).strip()
+
+    if not clean:
+        speak("say app name")
+        return False
+
+    aliases_map = {
+        "yt": "youtube",
+        "yt music": "youtube music",
+        "youtube song": "youtube music",
+        "insta": "instagram",
+        "ig": "instagram",
+        "call app": "phone",
+        "dial": "phone",
+        "sms app": "messages",
+     }
+
+    clean = aliases_map.get(clean, clean)
+
+    routes = [
+        ("youtube music", [
+            ["-c", "android.intent.category.LAUNCHER", "1"],
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", "https://music.youtube.com"],
+        ]),
+        ("youtube", [
+            ["-c", "android.intent.category.LAUNCHER", "1"],
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", "https://www.youtube.com"],
+        ]),
+        ("instagram", [
+            ["-c", "android.intent.category.LAUNCHER", "1"],
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", "https://www.instagram.com"],
+        ]),
+        ("whatsapp", [
+            ["-c", "android.intent.category.LAUNCHER", "1"],
+            ["am", "start", "-n", "com.whatsapp/.Main"],
+        ]),
+        ("chrome", [
+            ["-c", "android.intent.category.LAUNCHER", "1"],
+            ["am", "start", "-n", "com.android.chrome/com.google.android.apps.chrome.Main"],
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", "https://www.google.com"],
+        ]),
+        ("chatgpt", [
+            ["-c", "android.intent.category.LAUNCHER", "1"],
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", "https://chat.openai.com"],
+        ]),
+        ("pinterest", [
+            ["-c", "android.intent.category.LAUNCHER", "1"],
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", "https://www.pinterest.com"],
+        ]),
+        ("settings", [
+            ["am", "start", "-a", "android.settings.SETTINGS"],
+        ]),
+        ("camera", [
+            ["am", "start", "-a", "android.media.action.IMAGE_CAPTURE"],
+        ]),
+        ("phone", [
+            ["am", "start", "-a", "android.intent.action.DIAL"],
+        ]),
+        ("dialer", [
+            ["am", "start", "-a", "android.intent.action.DIAL"],
+        ]),
+        ("call", [
+            ["am", "start", "-a", "android.intent.action.DIAL"],
+        ]),
+        ("messages", [
+            ["am", "start", "-a", "android.intent.action.SENDTO", "-d", "sms:"],
+        ]),
+        ("sms", [
+            ["am", "start", "-a", "android.intent.action.SENDTO", "-d", "sms:"],
+        ]),
+        ("google", [
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", "https://www.google.com"],
+        ]),
+        ("maps", [
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", "geo:0,0?q="],
+        ]),
+    ]
+
+    for alias, attempts in routes:
+        if clean == alias or clean.startswith(alias + " ") or alias in clean:
+            print("Opening:", alias)
+            if launch_attempts(attempts):
+                speak("all set")
+                return True
+            speak("app not found")
+            return False
+
+    speak("app not found")
+    return False
+
+def process(cmd):
+    cmd = normalize(cmd)
+    print("Raw:", cmd)
+
+    if "cancel" in cmd:
+        speak("stopped")
+        return "DONE"
+
+    if not cmd:
+        return None
+
+    if "stop" in cmd or "sleep now" in cmd or "shutdown" in cmd:
+        return "STOP"
+
+    if cmd.startswith("open") or cmd.startswith("launch"):
+        ok = open_app(cmd)
+
+        if ok:
+            speak("done")
+            return "DONE"
+        else:
+            speak("app not found")
+            return "FAIL"
+
+    if cmd.startswith("search "):
+        speak("got it")
+        query = cmd.replace("search", "", 1).strip()
+
+    if cmd.strip() in ["stop", "shutdown", "sleep"]:
+        return "STOP"
+
+        if query:
+            run_cmd([
+                "am", "start",
+                "-a", "android.intent.action.VIEW",
+                "-d", f"https://www.google.com/search?q={query}"
+            ])
+            speak("done")
+            return "DONE"
+        else:
+            speak("say what to search")
+            return "FAIL"
+
+    if "who are you" in cmd:
+        speak("shadow")
+        return "DONE"
+
+    speak("cannot perform that")
+    return "FAIL"
 
 def main():
-    print("Shadow ready...")
+    print("⊂((・▽・))⊃ Shadow ready...")
 
     while True:
         cmd = listen()
-        process(cmd)
 
-        if sleep_cycle():
+        if not cmd:
+            continue
+
+        result = process(cmd)
+
+        if result == "STOP":
+            speak("shutting down, bye bye")
             break
+
+if __name__ == "__main__":
+    main()
